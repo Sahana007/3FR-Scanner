@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pallet Scanner</title>
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+:root{--bg:#eef0ec;--ink:#17212b;--card:#fff;--acc:#f5b700;--ok:#1f7a4d;--bad:#b3261e;--line:#cfd5cc}
+*{box-sizing:border-box}
+body{margin:0;font:17px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--ink);color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center}
+header b{font-size:19px}
+#pend{background:var(--acc);color:var(--ink);border-radius:12px;padding:2px 10px;font-weight:700;border:0}
+nav{display:flex}
+nav button{flex:1;padding:14px;border:0;background:#dfe3dc;font:inherit;font-weight:600;color:var(--ink)}
+nav button.on{background:var(--acc)}
+main{padding:14px;max-width:560px;margin:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+button.big{width:100%;padding:16px;font:inherit;font-weight:700;border:0;border-radius:10px;background:var(--ink);color:#fff;margin-top:8px}
+button.big.y{background:var(--acc);color:var(--ink)}
+button.big.g{background:var(--ok)}
+input{width:100%;padding:12px;font:inherit;border:1px solid var(--line);border-radius:8px;margin-top:6px}
+.row{display:flex;gap:8px}.row input:last-child{width:90px}
+.line{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)}
+.line button{border:0;background:none;color:var(--bad);font-size:20px}
+.msg{padding:10px;border-radius:8px;margin-bottom:10px;font-weight:600}
+.msg.ok{background:#d9efe3;color:var(--ok)}.msg.bad{background:#f7d9d6;color:var(--bad)}
+.big-id{font-size:28px;font-weight:800;letter-spacing:.5px}
+small{color:#566}
+#ov{position:fixed;inset:0;background:#000d;display:none;flex-direction:column;padding:16px;z-index:9}
+#ov .card{margin:auto 0}
+</style>
+</head>
+<body>
+<header><b>Pallet Scanner</b><button id="pend" onclick="flush()">0 waiting</button></header>
+<nav><button id="t1" class="on" onclick="tab(1)">Label &amp; load</button><button id="t2" onclick="tab(2)">Put away</button><button id="t3" onclick="tab(3)">Setup</button></nav>
+<main id="app"></main>
+
+<div id="ov"><div class="card">
+  <div id="ovp" style="font-weight:700;margin-bottom:8px"></div>
+  <div id="reader"></div>
+  <input id="man" placeholder="Or type the code" autocapitalize="characters">
+  <button class="big g" onclick="manual()">Use typed code</button>
+  <button class="big" onclick="closeScan()">Cancel</button>
+</div></div>
+<datalist id="items"></datalist>
+
+<script>
+const $=s=>document.querySelector(s);
+const S=JSON.parse(localStorage.getItem('cfg')||'{}');           // {url,user}
+let Q=JSON.parse(localStorage.getItem('q')||'[]');                // offline queue
+let ITEMS=JSON.parse(localStorage.getItem('items')||'[]');        // [[code,desc],...]
+let MOVED=JSON.parse(localStorage.getItem('moved')||'{}');        // pallet -> location (this device)
+const PALLET=/^P-\d{4,6}$/, ITEMCODES=()=>new Set(ITEMS.map(i=>i[0]));
+let mode=1, cur=null, lines=[], note=null, scanner=null, resolveScan=null;
+
+function save(){localStorage.setItem('q',JSON.stringify(Q));localStorage.setItem('moved',JSON.stringify(MOVED));
+  $('#pend').textContent=Q.length+' waiting'}
+function msg(t,ok=true){note={t,ok};render()}
+function tab(n){mode=n;cur=null;lines=[];note=null;[1,2,3].forEach(i=>$('#t'+i).className=i==n?'on':'');render()}
+
+/* ---------- scanning ---------- */
+function scan(prompt){
+  return new Promise(res=>{
+    resolveScan=res;$('#ovp').textContent=prompt;$('#man').value='';$('#ov').style.display='flex';
+    scanner=new Html5Qrcode('reader');
+    scanner.start({facingMode:'environment'},{fps:10,qrbox:240},t=>done(t)).catch(()=>{});
+  });
+}
+function done(t){t=t.trim().toUpperCase();const r=resolveScan;resolveScan=null;
+  const s=scanner;scanner=null;(s?s.stop().catch(()=>{}):Promise.resolve()).then(()=>{$('#ov').style.display='none';r&&r(t)})}
+function manual(){const v=$('#man').value.trim();if(v)done(v)}
+function closeScan(){const r=resolveScan;resolveScan=null;const s=scanner;scanner=null;
+  (s?s.stop().catch(()=>{}):Promise.resolve()).then(()=>{$('#ov').style.display='none';r&&r(null)})}
+
+/* ---------- sync ---------- */
+async function flush(){
+  if(!S.url){msg('Add the Apps Script URL in Setup.',false);return}
+  while(Q.length){
+    try{
+      const r=await fetch(S.url,{method:'POST',body:JSON.stringify(Q[0])});
+      const j=await r.json(); if(!j.ok)throw 0;
+      Q.shift();save();
+    }catch(e){msg('No connection. Scans are saved on this phone and will sync later.',false);return}
+  }
+  render();
+}
+async function loadItems(){
+  if(!S.url)return;
+  try{const r=await fetch(S.url+'?a=items');ITEMS=await r.json();localStorage.setItem('items',JSON.stringify(ITEMS));fillList()}catch(e){}
+}
+function fillList(){$('#items').innerHTML=ITEMS.map(i=>`<option value="${i[0]}">${i[1]}</option>`).join('')}
+function queue(o){o.user=S.user||'';o.time=new Date().toISOString();Q.push(o);save();flush()}
+
+/* ---------- Label & load ---------- */
+async function pickPallet(){
+  const c=await scan('Scan the pallet label');if(!c)return;
+  if(!PALLET.test(c)){msg(c+' is not a pallet code (expected P-00001).',false);return}
+  cur=c;lines=[];note=null;render();
+}
+function addLine(){
+  const c=$('#ic').value.trim().toUpperCase(), q=parseInt($('#iq').value,10);
+  if(!ITEMCODES().has(c)){msg('Item code '+c+' is not in the Items list.',false);return}
+  if(!(q>0)){msg('Enter a quantity.',false);return}
+  lines.push({item:c,qty:q});note=null;render();
+}
+function saveLines(){
+  if(!lines.length){msg('Add at least one item.',false);return}
+  queue({t:'contents',pallet:cur,lines});const n=lines.length;
+  note={t:`${cur} saved with ${n} item line${n>1?'s':''}. Load it, then scan the next pallet.`,ok:true};cur=null;lines=[];render();
+}
+
+/* ---------- Put away ---------- */
+async function putAway(){
+  const p=await scan('Scan the pallet label');if(!p)return;
+  if(!PALLET.test(p)){msg(p+' is not a pallet code.',false);return}
+  if(MOVED[p]&&!confirm(p+' was already put away at '+MOVED[p]+'. Move it again?'))return;
+  const l=await scan('Scan the rack location for '+p);if(!l)return;
+  if(PALLET.test(l)){msg('That is a pallet code, not a location.',false);return}
+  MOVED[p]=l;queue({t:'move',pallet:p,loc:l});msg(`${p} → ${l} saved.`);
+}
+
+/* ---------- views ---------- */
+function render(){
+  save();
+  const n=note?`<div class="msg ${note.ok?'ok':'bad'}">${note.t}</div>`:'';
+  let h=n;
+  if(mode==1){
+    if(!cur) h+=`<div class="card"><b>Label &amp; load (old warehouse)</b><br><small>Stick a pallet label on, scan it, then list what is on the pallet.</small><button class="big y" onclick="pickPallet()">Scan pallet label</button></div>`;
+    else h+=`<div class="card"><small>Pallet</small><div class="big-id">${cur}</div>
+      ${lines.map((l,i)=>`<div class="line"><span>${l.item} × ${l.qty}</span><button onclick="lines.splice(${i},1);render()">✕</button></div>`).join('')||'<small>No items yet.</small>'}
+      <div class="row"><input id="ic" list="items" placeholder="Item code" autocapitalize="characters"><input id="iq" type="number" inputmode="numeric" placeholder="Qty"></div>
+      <button class="big y" onclick="addLine()">Add item</button>
+      <button class="big g" onclick="saveLines()">Save pallet</button>
+      <button class="big" onclick="cur=null;lines=[];render()">Cancel</button></div>`;
+  }else if(mode==2){
+    h+=`<div class="card"><b>Put away (new warehouse)</b><br><small>Scan the pallet, then the rack location.</small><button class="big y" onclick="putAway()">Scan pallet</button></div>
+    <div class="card"><small>Put away on this phone: ${Object.keys(MOVED).length}</small></div>`;
+  }else{
+    h+=`<div class="card"><b>Setup</b><br><small>Apps Script web app URL</small><input id="su" value="${S.url||''}" placeholder="https://script.google.com/macros/s/.../exec">
+    <small>Your name</small><input id="sn" value="${S.user||''}">
+    <button class="big g" onclick="saveCfg()">Save and load items</button>
+    <small>Items loaded: ${ITEMS.length}</small></div>`;
+  }
+  $('#app').innerHTML=h;
+}
+function saveCfg(){S.url=$('#su').value.trim();S.user=$('#sn').value.trim();localStorage.setItem('cfg',JSON.stringify(S));
+  loadItems().then(()=>{msg('Saved.');});}
+
+fillList();render();loadItems();window.addEventListener('online',flush);flush();
+</script>
+</body>
+</html>
