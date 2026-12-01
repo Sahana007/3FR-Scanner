@@ -90,10 +90,16 @@ async function send(o){
   const r=await fetch(S.url,{method:'POST',body:JSON.stringify(o)});
   const j=await r.json();if(!j.ok)throw new Error('server');
 }
+let LASTERR='';
 async function loadStock(){
-  if(!S.url)return;
-  try{const r=await fetch(S.url+'?a=stock');STOCK=await r.json();if(!Q.length)MYL={};
-    localStorage.setItem('stock',JSON.stringify(STOCK));save()}catch(e){}
+  if(!S.url){LASTERR='No URL saved in Setup.';return}
+  try{
+    const r=await fetch(S.url+'?a=stock');const t=await r.text();let j;
+    try{j=JSON.parse(t)}catch(e){throw new Error('Reply was not data (check "Anyone" access / redeploy). Got: '+t.slice(0,60))}
+    if(!Array.isArray(j))throw new Error('Old script version still deployed. Reply: '+t.slice(0,60));
+    STOCK=j;LASTERR=STOCK.length?'':'Expected tab is empty (run buildFromCsv).';
+    if(!Q.length)MYL={};localStorage.setItem('stock',JSON.stringify(STOCK));save();
+  }catch(e){LASTERR=e.message}
 }
 function fillList(){$('#items').innerHTML=ITEMS.map(i=>`<option value="${i[0]}">${i[1]}</option>`).join('')}
 function queue(o){o.user=S.user||'';o.time=new Date().toISOString();Q.push(o);save();flush()}
@@ -106,7 +112,8 @@ async function pickPallet(){
 }
 function rem(r){return r[3]-r[4]-(MYL[r[0]+'|'+r[2]]||0)-lines.filter(l=>l.item==r[0]&&l.bin==r[2]).reduce((a,l)=>a+l.qty,0)}
 function setBin(){const b=$('#bn').value.trim().toUpperCase();
-  if(!STOCK.some(r=>r[2]==b)){msg('Bin '+b+' is not in the stock list.',false);return}
+  if(!STOCK.length){msg('Stock list is empty on this phone. '+(LASTERR||'Open Setup and tap Save.'),false);return}
+  if(!STOCK.some(r=>r[2]==b)){msg('Bin '+b+' not found among '+STOCK.length+' stock lines. Example bins: '+[...new Set(STOCK.map(r=>r[2]))].slice(0,4).join(', '),false);return}
   curBin=b;note=null;render()}
 function addFromBin(i){const r=STOCK[i],q=parseFloat($('#q'+i).value);
   if(!(q>0)){msg('Enter a quantity.',false);return}
@@ -155,13 +162,13 @@ function render(){
     h+=`<div class="card"><b>Setup</b><br><small>Apps Script web app URL</small><input id="su" value="${S.url||''}" placeholder="https://script.google.com/macros/s/.../exec">
     <small>Your name</small><input id="sn" value="${S.user||''}">
     <button class="big g" onclick="saveCfg()">Save and load items</button>
-    <small>Stock lines loaded: ${STOCK.length}</small></div>`;
+    <small>Stock lines loaded: ${STOCK.length}</small>${LASTERR?`<div class="msg bad">${LASTERR}</div>`:''}</div>`;
   }
   $('#app').innerHTML=h;
 }
 function saveCfg(){
   S.url=$('#su').value.trim();S.user=$('#sn').value.trim();localStorage.setItem('cfg',JSON.stringify(S));
-  loadStock().then(()=>msg('Saved. Stock lines loaded: '+STOCK.length));
+  loadStock().then(()=>msg(STOCK.length?'Saved. Stock lines loaded: '+STOCK.length:'Saved, but no stock loaded. '+LASTERR,STOCK.length>0));
 }
 
 fillList();render();loadStock();window.addEventListener('online',flush);flush();
