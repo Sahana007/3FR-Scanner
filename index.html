@@ -52,10 +52,11 @@ const S=JSON.parse(localStorage.getItem('cfg')||'{}');           // {url,user}
 let Q=JSON.parse(localStorage.getItem('q')||'[]');                // offline queue
 let ITEMS=JSON.parse(localStorage.getItem('items')||'[]');        // [[code,desc],...]
 let MOVED=JSON.parse(localStorage.getItem('moved')||'{}');        // pallet -> location (this device)
-const PALLET=/^P-\d{4,6}$/, ITEMCODES=()=>new Set(ITEMS.map(i=>i[0]));
+const PALLET=/^PAL-\d{4,6}$/, ITEMCODES=()=>new Set(ITEMS.map(i=>i[0]));
+let STOCK=JSON.parse(localStorage.getItem('stock')||'[]'), MYL=JSON.parse(localStorage.getItem('myl')||'{}'), curBin=null;
 let mode=1, cur=null, lines=[], note=null, scanner=null, resolveScan=null;
 
-function save(){localStorage.setItem('q',JSON.stringify(Q));localStorage.setItem('moved',JSON.stringify(MOVED));
+function save(){localStorage.setItem('q',JSON.stringify(Q));localStorage.setItem('moved',JSON.stringify(MOVED));localStorage.setItem('myl',JSON.stringify(MYL));
   $('#pend').textContent=Q.length+' waiting'}
 function msg(t,ok=true){note={t,ok};render()}
 function tab(n){mode=n;cur=null;lines=[];note=null;[1,2,3].forEach(i=>$('#t'+i).className=i==n?'on':'');render()}
@@ -79,16 +80,20 @@ async function flush(){
   if(!S.url){msg('Add the Apps Script URL in Setup.',false);return}
   while(Q.length){
     try{
-      const r=await fetch(S.url,{method:'POST',body:JSON.stringify(Q[0])});
-      const j=await r.json(); if(!j.ok)throw 0;
+      await send(Q[0]);
       Q.shift();save();
     }catch(e){msg('No connection. Scans are saved on this phone and will sync later.',false);return}
   }
-  render();
+  loadStock();render();
 }
-async function loadItems(){
+async function send(o){
+  const r=await fetch(S.url,{method:'POST',body:JSON.stringify(o)});
+  const j=await r.json();if(!j.ok)throw new Error('server');
+}
+async function loadStock(){
   if(!S.url)return;
-  try{const r=await fetch(S.url+'?a=items');ITEMS=await r.json();localStorage.setItem('items',JSON.stringify(ITEMS));fillList()}catch(e){}
+  try{const r=await fetch(S.url+'?a=stock');STOCK=await r.json();if(!Q.length)MYL={};
+    localStorage.setItem('stock',JSON.stringify(STOCK));save()}catch(e){}
 }
 function fillList(){$('#items').innerHTML=ITEMS.map(i=>`<option value="${i[0]}">${i[1]}</option>`).join('')}
 function queue(o){o.user=S.user||'';o.time=new Date().toISOString();Q.push(o);save();flush()}
@@ -96,19 +101,22 @@ function queue(o){o.user=S.user||'';o.time=new Date().toISOString();Q.push(o);sa
 /* ---------- Label & load ---------- */
 async function pickPallet(){
   const c=await scan('Scan the pallet label');if(!c)return;
-  if(!PALLET.test(c)){msg(c+' is not a pallet code (expected P-00001).',false);return}
+  if(!PALLET.test(c)){msg(c+' is not a pallet code (expected PAL-00001).',false);return}
   cur=c;lines=[];note=null;render();
 }
-function addLine(){
-  const c=$('#ic').value.trim().toUpperCase(), q=parseInt($('#iq').value,10);
-  if(!ITEMCODES().has(c)){msg('Item code '+c+' is not in the Items list.',false);return}
+function rem(r){return r[3]-r[4]-(MYL[r[0]+'|'+r[2]]||0)-lines.filter(l=>l.item==r[0]&&l.bin==r[2]).reduce((a,l)=>a+l.qty,0)}
+function setBin(){const b=$('#bn').value.trim().toUpperCase();
+  if(!STOCK.some(r=>r[2]==b)){msg('Bin '+b+' is not in the stock list.',false);return}
+  curBin=b;note=null;render()}
+function addFromBin(i){const r=STOCK[i],q=parseFloat($('#q'+i).value);
   if(!(q>0)){msg('Enter a quantity.',false);return}
-  lines.push({item:c,qty:q});note=null;render();
-}
+  if(q>rem(r)&&!confirm('More than the '+rem(r)+' left in this bin. Add anyway?'))return;
+  lines.push({item:r[0],qty:q,bin:r[2]});note=null;render()}
 function saveLines(){
   if(!lines.length){msg('Add at least one item.',false);return}
+  lines.forEach(l=>{const k=l.item+'|'+l.bin;MYL[k]=(MYL[k]||0)+l.qty});
   queue({t:'contents',pallet:cur,lines});const n=lines.length;
-  note={t:`${cur} saved with ${n} item line${n>1?'s':''}. Load it, then scan the next pallet.`,ok:true};cur=null;lines=[];render();
+  note={t:`${cur} saved with ${n} item line${n>1?'s':''}. Load it, then scan the next pallet.`,ok:true};cur=null;lines=[];curBin=null;render();
 }
 
 /* ---------- Put away ---------- */
@@ -127,13 +135,19 @@ function render(){
   const n=note?`<div class="msg ${note.ok?'ok':'bad'}">${note.t}</div>`:'';
   let h=n;
   if(mode==1){
-    if(!cur) h+=`<div class="card"><b>Label &amp; load (old warehouse)</b><br><small>Stick a pallet label on, scan it, then list what is on the pallet.</small><button class="big y" onclick="pickPallet()">Scan pallet label</button></div>`;
-    else h+=`<div class="card"><small>Pallet</small><div class="big-id">${cur}</div>
-      ${lines.map((l,i)=>`<div class="line"><span>${l.item} × ${l.qty}</span><button onclick="lines.splice(${i},1);render()">✕</button></div>`).join('')||'<small>No items yet.</small>'}
-      <div class="row"><input id="ic" list="items" placeholder="Item code" autocapitalize="characters"><input id="iq" type="number" inputmode="numeric" placeholder="Qty"></div>
-      <button class="big y" onclick="addLine()">Add item</button>
+    if(!cur) h+=`<div class="card"><b>Label &amp; load (old warehouse)</b><br><small>Stick a pallet label on, scan it, then pick the bin it came from and confirm the quantities.</small><button class="big y" onclick="pickPallet()">Scan pallet label</button></div>`;
+    else{
+      const rows=curBin?STOCK.map((r,i)=>[r,i]).filter(x=>x[0][2]==curBin):[];
+      h+=`<div class="card"><small>Pallet</small><div class="big-id">${cur}</div>
+      ${lines.map((l,i)=>`<div class="line"><span>${l.item} × ${l.qty} <small>(${l.bin})</small></span><button onclick="lines.splice(${i},1);render()">✕</button></div>`).join('')||'<small>No items yet.</small>'}</div>
+      <div class="card"><small>Old bin this pallet came from</small>
+      <input id="bn" value="${curBin||''}" placeholder="e.g. 4222A" autocapitalize="characters">
+      <button class="big" onclick="setBin()">Show items in bin</button>
+      ${rows.map(([r,i])=>`<div class="line" style="display:block"><b>${r[0]}</b> <small>${r[1]}</small><br><small>${rem(r)} left in bin</small>
+        <div class="row"><input id="q${i}" type="number" inputmode="numeric" value="${Math.max(rem(r),0)}"><button class="big y" style="margin:6px 0 0;padding:10px" onclick="addFromBin(${i})">Add</button></div></div>`).join('')}</div>
       <button class="big g" onclick="saveLines()">Save pallet</button>
-      <button class="big" onclick="cur=null;lines=[];render()">Cancel</button></div>`;
+      <button class="big" onclick="cur=null;lines=[];curBin=null;render()">Cancel</button>`;
+    }
   }else if(mode==2){
     h+=`<div class="card"><b>Put away (new warehouse)</b><br><small>Scan the pallet, then the rack location.</small><button class="big y" onclick="putAway()">Scan pallet</button></div>
     <div class="card"><small>Put away on this phone: ${Object.keys(MOVED).length}</small></div>`;
@@ -141,14 +155,16 @@ function render(){
     h+=`<div class="card"><b>Setup</b><br><small>Apps Script web app URL</small><input id="su" value="${S.url||''}" placeholder="https://script.google.com/macros/s/.../exec">
     <small>Your name</small><input id="sn" value="${S.user||''}">
     <button class="big g" onclick="saveCfg()">Save and load items</button>
-    <small>Items loaded: ${ITEMS.length}</small></div>`;
+    <small>Stock lines loaded: ${STOCK.length}</small></div>`;
   }
   $('#app').innerHTML=h;
 }
-function saveCfg(){S.url=$('#su').value.trim();S.user=$('#sn').value.trim();localStorage.setItem('cfg',JSON.stringify(S));
-  loadItems().then(()=>{msg('Saved.');});}
+function saveCfg(){
+  S.url=$('#su').value.trim();S.user=$('#sn').value.trim();localStorage.setItem('cfg',JSON.stringify(S));
+  loadStock().then(()=>msg('Saved. Stock lines loaded: '+STOCK.length));
+}
 
-fillList();render();loadItems();window.addEventListener('online',flush);flush();
+fillList();render();loadStock();window.addEventListener('online',flush);flush();
 </script>
 </body>
 </html>
