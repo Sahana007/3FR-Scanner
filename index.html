@@ -13,7 +13,7 @@ header{background:var(--ink);color:#fff;padding:12px 16px;display:flex;justify-c
 header b{font-size:19px}
 #pend{background:var(--acc);color:var(--ink);border-radius:12px;padding:2px 10px;font-weight:700;border:0}
 nav{display:flex}
-nav button{flex:1;padding:14px;border:0;background:#dfe3dc;font:inherit;font-weight:600;color:var(--ink)}
+nav button{flex:1;padding:14px 2px;font-size:15px;border:0;background:#dfe3dc;font:inherit;font-weight:600;color:var(--ink)}
 nav button.on{background:var(--acc)}
 main{padding:14px;max-width:560px;margin:auto}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
@@ -27,6 +27,7 @@ input{width:100%;padding:12px;font:inherit;border:1px solid var(--line);border-r
 .msg{padding:10px;border-radius:8px;margin-bottom:10px;font-weight:600}
 .msg.ok{background:#d9efe3;color:var(--ok)}.msg.bad{background:#f7d9d6;color:var(--bad)}
 .big-id{font-size:28px;font-weight:800;letter-spacing:.5px}
+.chip{padding:8px 12px;border:1px solid var(--line);border-radius:18px;background:#fff;font:inherit;color:var(--ink)}.chip.on{background:var(--acc);font-weight:700}
 small{color:#566}
 #ov{position:fixed;inset:0;background:#000d;display:none;flex-direction:column;padding:16px;z-index:9}
 #ov .card{margin:auto 0}
@@ -34,7 +35,7 @@ small{color:#566}
 </head>
 <body>
 <header><b>Pallet Scanner</b><button id="pend" onclick="flush()">0 waiting</button></header>
-<nav><button id="t1" class="on" onclick="tab(1)">Label &amp; load</button><button id="t2" onclick="tab(2)">Put away</button><button id="t3" onclick="tab(3)">Setup</button></nav>
+<nav><button id="t1" class="on" onclick="tab(1)">Label &amp; load</button><button id="t2" onclick="tab(2)">Put away</button><button id="t4" onclick="tab(4)">View</button><button id="t3" onclick="tab(3)">Setup</button></nav>
 <main id="app"></main>
 
 <div id="ov"><div class="card">
@@ -54,12 +55,13 @@ let ITEMS=JSON.parse(localStorage.getItem('items')||'[]');        // [[code,desc
 let MOVED=JSON.parse(localStorage.getItem('moved')||'{}');        // pallet -> location (this device)
 const PALLET=/^PAL-\d{4,6}$/, ITEMCODES=()=>new Set(ITEMS.map(i=>i[0]));
 let STOCK=JSON.parse(localStorage.getItem('stock')||'[]'), MYL=JSON.parse(localStorage.getItem('myl')||'{}'), curBin=null;
+let orig=[],VD=null,vsub='search',vq='',vmis=true;
 let mode=1, cur=null, lines=[], note=null, scanner=null, resolveScan=null;
 
 function save(){localStorage.setItem('q',JSON.stringify(Q));localStorage.setItem('moved',JSON.stringify(MOVED));localStorage.setItem('myl',JSON.stringify(MYL));
   $('#pend').textContent=Q.length+' waiting'}
 function msg(t,ok=true){note={t,ok};render()}
-function tab(n){mode=n;cur=null;lines=[];note=null;[1,2,3].forEach(i=>$('#t'+i).className=i==n?'on':'');render()}
+function tab(n){mode=n;cur=null;lines=[];orig=[];curBin=null;note=null;[1,2,3,4].forEach(i=>$('#t'+i).className=i==n?'on':'');render();if(n==4)loadView()}
 
 /* ---------- scanning ---------- */
 function scan(prompt){
@@ -102,7 +104,7 @@ async function loadStock(){
   }catch(e){LASTERR=e.message}
 }
 function fillList(){$('#items').innerHTML=ITEMS.map(i=>`<option value="${i[0]}">${i[1]}</option>`).join('')}
-function queue(o){o.user=S.user||'';o.time=new Date().toISOString();Q.push(o);save();flush()}
+function queue(o){o.user=S.user||'';o.time=new Date().toISOString();Q.push(o);save();return flush()}
 
 /* ---------- Label & load ---------- */
 async function pickPallet(){
@@ -110,8 +112,9 @@ async function pickPallet(){
   if(!PALLET.test(c)){msg(c+' is not a pallet code (expected PAL-00001).',false);return}
   cur=c;lines=[];note=null;render();
 }
-function rem(r){return r[3]-r[4]-(MYL[r[0]+'|'+r[2]]||0)-lines.filter(l=>l.item==r[0]&&l.bin==r[2]).reduce((a,l)=>a+l.qty,0)}
-function setBin(){const b=$('#bn').value.trim().toUpperCase();
+function rem(r){return r[3]-r[4]+orig.filter(l=>l.item==r[0]&&l.bin==r[2]).reduce((a,l)=>a+l.qty,0)-(MYL[r[0]+'|'+r[2]]||0)-lines.filter(l=>l.item==r[0]&&l.bin==r[2]).reduce((a,l)=>a+l.qty,0)}
+function normBin(v){v=v.trim().toUpperCase();return v.startsWith('BR')?v:v.replace(/^[A-Z]+(?=\d)/,'')}
+function setBin(){const b=normBin($('#bn').value);
   if(!STOCK.length){msg('Stock list is empty on this phone. '+(LASTERR||'Open Setup and tap Save.'),false);return}
   if(!STOCK.some(r=>r[2]==b)){msg('Bin '+b+' not found among '+STOCK.length+' stock lines. Example bins: '+[...new Set(STOCK.map(r=>r[2]))].slice(0,4).join(', '),false);return}
   curBin=b;note=null;render()}
@@ -122,6 +125,7 @@ function addFromBin(i){const r=STOCK[i],q=parseFloat($('#q'+i).value);
 function saveLines(){
   if(!lines.length){msg('Add at least one item.',false);return}
   lines.forEach(l=>{const k=l.item+'|'+l.bin;MYL[k]=(MYL[k]||0)+l.qty});
+  orig.forEach(l=>{const k=l.item+'|'+l.bin;MYL[k]=(MYL[k]||0)-l.qty});orig=[];
   queue({t:'contents',pallet:cur,lines});const n=lines.length;
   note={t:`${cur} saved with ${n} item line${n>1?'s':''}. Load it, then scan the next pallet.`,ok:true};cur=null;lines=[];curBin=null;render();
 }
@@ -134,6 +138,57 @@ async function putAway(){
   const l=await scan('Scan the rack location for '+p);if(!l)return;
   if(PALLET.test(l)){msg('That is a pallet code, not a location.',false);return}
   MOVED[p]=l;queue({t:'move',pallet:p,loc:l});msg(`${p} → ${l} saved.`);
+}
+
+/* ---------- View, search, fix ---------- */
+async function loadView(){
+  if(!S.url)return;
+  try{const r=await fetch(S.url+'?a=all');VD=await r.json();if(!VD.pallets)throw 0}
+  catch(e){VD=null;msg('Could not load. Check the connection and that the latest script is deployed.',false);return}
+  render();
+}
+function vtab(x){vsub=x;vq='';render()}
+function vres(){$('#vres').innerHTML=vbody()}
+async function vscan(){const c=await scan('Scan pallet or bin');if(c){vq=c;render()}}
+function viewHtml(){
+  const subs=[['search','Search'],['pallets','Pallets'],['contents','Contents'],['remaining','Remaining'],['export','Export']];
+  let h=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${subs.map(x=>`<button class="chip${vsub==x[0]?' on':''}" onclick="vtab('${x[0]}')">${x[1]}</button>`).join('')}<button class="chip" onclick="loadView()">↻</button></div>`;
+  if(!VD)return h+'<div class="card"><small>Loading…</small></div>';
+  return h+`<div class="card"><input id="vq" value="${vq}" oninput="vq=this.value;vres()" placeholder="${vsub=='search'?'Pallet, item code or bin':'Filter'}" autocapitalize="characters">
+    <button class="big" onclick="vscan()">Scan code</button>
+    ${vsub=='remaining'?`<label><input type="checkbox" ${vmis?'checked':''} onchange="vmis=this.checked;vres()" style="width:auto"> Only bins not matching</label>`:''}</div><div id="vres">${vbody()}</div>`;
+}
+function vbody(){
+  const q=vq.trim().toUpperCase(), qb=normBin(q), has=(...f)=>!q||f.some(x=>String(x).toUpperCase().includes(q));
+  const tbl=(head,rows)=>`<div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:15px"><tr>${head.map(x=>`<th style="text-align:left;padding:4px">${x}</th>`).join('')}</tr>${rows.slice(0,300).map(r=>`<tr>${r.map(x=>`<td style="padding:4px;border-top:1px solid var(--line)">${x}</td>`).join('')}</tr>`).join('')}</table><small>${rows.length} rows${rows.length>300?' (first 300 shown, use the filter)':''}</small></div>`;
+  if(vsub=='pallets')return tbl(['Pallet','Bin','By'],VD.pallets.filter(r=>has(r[0],r[1])).map(r=>[r[0],r[1]||'—',r[3]]));
+  if(vsub=='contents')return tbl(['Pallet','Item','Qty','Old bin'],VD.contents.filter(r=>has(r[0],r[1],r[3])).map(r=>[r[0],r[1],r[2],r[3]]));
+  if(vsub=='remaining')return tbl(['Old bin','Item','Expected','Loaded','Left'],VD.remaining.filter(r=>has(r[0],r[1])&&(!vmis||r[2]!=r[3])).map(r=>[r[0],r[1],r[2],r[3],r[2]-r[3]]));
+  if(vsub=='export')return tbl(['WH','Item','Qty','Old bin','New bin'],VD.export.filter(r=>has(...r)));
+  if(!q)return '<div class="card"><small>Type or scan a pallet, item code or bin.</small></div>';
+  const U=x=>String(x).toUpperCase(), ids=new Set();
+  VD.pallets.forEach(p=>{if(U(p[0])==q||U(p[1])==q||U(p[1])==qb)ids.add(p[0])});
+  VD.contents.forEach(c=>{if(U(c[1])==q||U(c[3])==q||U(c[3])==qb)ids.add(c[0])});
+  if(!ids.size)return `<div class="card"><small>Nothing found for ${q}.</small></div>`;
+  return [...ids].slice(0,30).map(id=>{
+    const p=VD.pallets.find(x=>x[0]==id)||[id,''], ls=VD.contents.filter(c=>c[0]==id);
+    return `<div class="card"><div class="big-id">${id}</div><small>Bin: ${p[1]||'not put away yet'}</small>
+      ${ls.map(l=>`<div class="line"><span>${l[1]} × ${l[2]}</span><small>from ${l[3]}</small></div>`).join('')||'<br><small>No items recorded.</small>'}
+      <div class="row"><button class="big" onclick="editPallet('${id}')">Edit items</button><button class="big" onclick="changeBin('${id}')">Change bin</button></div>
+      <button class="big" style="background:var(--bad)" onclick="delPallet('${id}')">Delete pallet</button></div>`}).join('');
+}
+function editPallet(id){
+  lines=VD.contents.filter(c=>c[0]==id).map(c=>({item:c[1],qty:+c[2],bin:c[3]}));orig=lines.map(l=>({...l}));
+  cur=id;curBin=null;note=null;mode=1;[1,2,3,4].forEach(i=>$('#t'+i).className=i==1?'on':'');render();
+}
+function changeBin(id){
+  const b=(prompt('New bin for '+id)||'').trim().toUpperCase();if(!b)return;
+  if(PALLET.test(b)){msg('That is a pallet code, not a bin.',false);return}
+  MOVED[id]=b;queue({t:'move',pallet:id,loc:b}).then(loadView);
+}
+function delPallet(id){
+  if(!confirm('Delete '+id+' and all its item lines? This cannot be undone.'))return;
+  delete MOVED[id];queue({t:'delete',pallet:id}).then(loadView);
 }
 
 /* ---------- views ---------- */
@@ -153,11 +208,12 @@ function render(){
       ${rows.map(([r,i])=>`<div class="line" style="display:block"><b>${r[0]}</b> <small>${r[1]}</small><br><small>${rem(r)} left in bin</small>
         <div class="row"><input id="q${i}" type="number" inputmode="numeric" value="${Math.max(rem(r),0)}"><button class="big y" style="margin:6px 0 0;padding:10px" onclick="addFromBin(${i})">Add</button></div></div>`).join('')}</div>
       <button class="big g" onclick="saveLines()">Save pallet</button>
-      <button class="big" onclick="cur=null;lines=[];curBin=null;render()">Cancel</button>`;
+      <button class="big" onclick="cur=null;lines=[];orig=[];curBin=null;render()">Cancel</button>`;
     }
   }else if(mode==2){
     h+=`<div class="card"><b>Put away (new warehouse)</b><br><small>Scan the pallet, then the rack location.</small><button class="big y" onclick="putAway()">Scan pallet</button></div>
     <div class="card"><small>Put away on this phone: ${Object.keys(MOVED).length}</small></div>`;
+  }else if(mode==4){h+=viewHtml();
   }else{
     h+=`<div class="card"><b>Setup</b><br><small>Apps Script web app URL</small><input id="su" value="${S.url||''}" placeholder="https://script.google.com/macros/s/.../exec">
     <small>Your name</small><input id="sn" value="${S.user||''}">
