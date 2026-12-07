@@ -42,7 +42,7 @@ small{color:#566}
 <div id="ov"><div class="card">
   <div id="ovp" style="font-weight:700;margin-bottom:8px"></div>
   <div class="vw"><video id="vid" autoplay playsinline muted></video><div class="guide"></div></div>
-  <small>Put the printed text inside the yellow box, steady, no glare.</small>
+  <small id="ohint"></small>
   <button class="big y" onclick="ocr()">Read text</button>
   <div id="ost" style="margin:8px 0;font-weight:600"></div><div id="cands"></div>
   <input id="man" placeholder="Or type it" autocapitalize="characters">
@@ -72,7 +72,8 @@ const rem=r=>r[3]-r[4]-(MYL[r[0]+'|'+r[2]]||0);
 let OV=null, STREAM=null, W=null;
 function readText(kind,prompt){
   return new Promise(res=>{
-    OV={res,kind};$('#ovp').textContent=prompt;$('#man').value='';$('#cands').innerHTML='';$('#ost').textContent='';
+    OV={res,kind};$('.guide').style.display=kind=='label'?'none':'block';
+    $('#ohint').textContent=kind=='label'?'Fit the whole label in view, hold steady, avoid glare and reflections.':'Put the printed text inside the yellow box, steady, no glare.';$('#ovp').textContent=prompt;$('#man').value='';$('#cands').innerHTML='';$('#ost').textContent='';
     $('#ov').style.display='flex';
     navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}}})
       .then(s=>{STREAM=s;$('#vid').srcObject=s}).catch(()=>{$('#ost').textContent='Camera not available. Type it instead.'});
@@ -80,18 +81,29 @@ function readText(kind,prompt){
 }
 async function worker(){
   if(!W){W=await Tesseract.createWorker('eng');
-    await W.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/.:, ',tessedit_pageseg_mode:'6'})}
+    await W.setParameters({tessedit_pageseg_mode:'6'})}
   return W;
 }
 async function ocr(){
   const v=$('#vid');if(!v.videoWidth)return;
   $('#ost').textContent='Reading… (the first time takes longer)';$('#cands').innerHTML='';
-  const w=v.videoWidth,h=v.videoHeight,sx=w*.08,sy=h*.3,sw=w*.84,sh=h*.4;
-  const c=document.createElement('canvas');c.width=1000;c.height=Math.round(1000*sh/sw);
-  const x=c.getContext('2d');if('filter' in x)x.filter='grayscale(1) contrast(1.5)';
-  x.drawImage(v,sx,sy,sw,sh,0,0,c.width,c.height);
-  try{const r=await (await worker()).recognize(c);showCands(r.data.text)}
-  catch(e){$('#ost').textContent='Reader could not load. Check the connection, or type it.'}
+  const w=v.videoWidth,h=v.videoHeight,lab=OV.kind=='label';
+  const passes=lab?[[1400,6],[1000,6],[1800,4]]:[[1000,6]];
+  const crop=lab?[0,0,w,h]:[w*.05,h*.25,w*.9,h*.5];
+  try{
+    const wk=await worker();let text='';
+    for(const [cw,psm] of passes){
+      const c=document.createElement('canvas');c.width=cw;c.height=Math.round(cw*crop[3]/crop[2]);
+      const x=c.getContext('2d');if('filter' in x)x.filter='grayscale(1) contrast(1.4)';
+      x.drawImage(v,crop[0],crop[1],crop[2],crop[3],0,0,c.width,c.height);
+      if(!('filter' in x)){const d=x.getImageData(0,0,c.width,c.height),p=d.data;
+        for(let i=0;i<p.length;i+=4){const g=Math.max(0,Math.min(255,(p[i]*.3+p[i+1]*.59+p[i+2]*.11-128)*1.4+128));p[i]=p[i+1]=p[i+2]=g}x.putImageData(d,0,0)}
+      await wk.setParameters({tessedit_pageseg_mode:String(psm)});
+      text=(await wk.recognize(c)).data.text;
+      if(!lab||parseLabel(text).length)break;
+    }
+    showCands(text);
+  }catch(e){$('#ost').textContent='Reader could not load. Check the connection, or type it.'}
 }
 const toks=t=>U(t).split(/[\s,;:|]+/).map(x=>x.replace(/[^A-Z0-9\-\/.]/g,'')).filter(x=>x.length>1);
 function lev(a,b){const m=[];for(let i=0;i<=a.length;i++)m[i]=[i];for(let j=1;j<=b.length;j++)m[0][j]=j;
@@ -106,7 +118,47 @@ function itemCands(t){
 const qtyCands=t=>[...new Set((t.match(/\d+(?:[.,]\d+)*/g)||[]).map(x=>String(parseFloat(x.replace(/,/g,'')))).filter(x=>x>0))].slice(0,8);
 const goodBin=b=>b.startsWith('BR')||(parseInt(b,10)>=4000&&parseInt(b,10)<=5299);
 const binCands=t=>[...new Set(toks(t).filter(x=>/\d/.test(x)&&x.length>=3&&x.length<=10))].sort((a,b)=>goodBin(b)-goodBin(a)).slice(0,6);
+/* ---------- label parsing ---------- */
+const CODE=/^[A-Z]{1,4}\d{2,6}[A-Z]{0,4}$/;
+const cf=s=>s.replace(/O/g,'0').replace(/[IL]/g,'1').replace(/S/g,'5');
+function resolveCode(x,known,loose){
+  if(!x||x.length<3)return null;
+  if(known.includes(x))return x;
+  if(/[A-Z]/.test(x)&&(loose||/\d/.test(x))){
+    const b=cf(x),m=known.filter(k=>{const a=cf(k);return Math.abs(a.length-b.length)<=1&&lev(a,b)<=1});
+    if(m.length)return m[0];
+  }
+  return null;
+}
+// Reads a whole label: single-item cartons ("Part No.: A1189 / Quantity: 2 pcs") and
+// mixed-pallet tables ("A594  40  Shelf Aid Tool"). Returns [{item, qty}, ...]
+function parseLabel(text){
+  const known=[...new Set(STOCK.map(r=>r[0]))],out=[],seen=new Set();
+  const lines=text.split('\n').map(l=>l.toUpperCase()).filter(l=>l.trim());
+  const clean=l=>l.split(/\s+/).map(x=>x.replace(/[^A-Z0-9]/g,'')).filter(Boolean);
+  const add=(item,qty)=>{const k=item+'|'+qty;if(!seen.has(k)){seen.add(k);out.push({item,qty})}};
+  lines.forEach(l=>{const t=clean(l);
+    for(let i=0;i<t.length-1;i++){
+      if(!/^\d{1,6}$/.test(t[i+1]))continue;
+      const c=resolveCode(t[i],known,true)||(CODE.test(t[i])?t[i]:null);
+      if(c){add(c,+t[i+1]);break}
+    }});
+  if(!out.length){
+    let c=null,q='';
+    lines.forEach(l=>{
+      if(!c)clean(l).forEach(x=>{if(!c)c=resolveCode(x,known,false)||(CODE.test(x)?x:null)});
+      const m=l.match(/(?:QUANTITY|QTY)\W*(\d+(?:[.,]\d+)*)/)||l.match(/(\d+(?:[.,]\d+)*)\s*PC/);
+      if(m&&q==='')q=parseFloat(m[1].replace(/,/g,''));
+    });
+    if(c)add(c,q);
+  }
+  return out;
+}
+
 function showCands(t){
+  if(OV.kind=='label'){const L=parseLabel(t);
+    if(L.length){closeOv(L);return}
+    $('#ost').textContent='No part number and quantity found. Fill the frame with the label, reduce glare, or add the line by hand. Read: '+t.replace(/\s+/g,' ').slice(0,70);return}
   const k=OV.kind,l=k=='item'?itemCands(t):k=='qty'?qtyCands(t):binCands(t);
   $('#ost').textContent=l.length?'Tap the correct one:':'Nothing matched. Move closer, reduce glare, or type it. Read: '+t.replace(/\s+/g,' ').slice(0,60);
   $('#cands').innerHTML=l.map(x=>`<button class="chip" onclick="closeOv('${x}')">${x}</button>`).join('');
@@ -143,26 +195,35 @@ async function loadStock(){
 function queue(o){o.user=S.user||'';o.time=new Date().toISOString();Q.push(o);save();return flush()}
 
 /* ---------- Put away ---------- */
+let DL=[];   // lines for the pallet/carton being put away: {item, qty, old}
 async function readBin(){const c=await readText('bin','Read the NEW bin label on the rack');if(c){curBin=c;note=null;render()}}
 function typeBin(){const b=U($('#nb').value.trim());if(b){curBin=b;note=null;render()}}
-async function readItem(){const c=await readText('item','Read the ITEM CODE on the pallet/carton label');if(c)setItem(c)}
-async function readQty(){const c=await readText('qty','Read the QUANTITY on the label');if(c){D.qty=c;render()}}
-function setItem(v){
-  D.item=U(v.trim());D.old='';
-  const rows=STOCK.filter(r=>r[0]==D.item).sort((a,b)=>rem(b)-rem(a));
-  if(rows.length)D.old=rows[0][2];
-  note=D.item&&!rows.length?{t:D.item+' is not in the stock list.',ok:false}:null;render();
+function pickOld(l){const rows=STOCK.filter(r=>r[0]==l.item).sort((a,b)=>rem(b)-rem(a));l.old=rows.length?rows[0][2]:''}
+async function readLabel(){
+  const L=await readText('label','Read the pallet / carton label');
+  if(!L||!L.length)return;
+  L.forEach(x=>{const l={item:x.item,qty:String(x.qty),old:''};pickOld(l);DL.push(l)});note=null;render();
 }
-function saveMove(){
-  const q=parseFloat(D.qty),r=STOCK.find(x=>x[0]==D.item&&x[2]==D.old);
+function addLine(){DL.push({item:'',qty:'',old:''});render()}
+function setLineItem(i,v){DL[i].item=U(v.trim());pickOld(DL[i]);render()}
+function setLineOld(i,b){DL[i].old=b;render()}
+function delLine(i){DL.splice(i,1);render()}
+function lineHtml(l,i){
+  const rows=STOCK.filter(r=>r[0]==l.item);
+  return `<div class="card"><div class="row"><input value="${l.item}" placeholder="Item code" onchange="setLineItem(${i},this.value)" autocapitalize="characters" style="flex:2"><input type="number" inputmode="decimal" value="${l.qty}" placeholder="Qty" oninput="DL[${i}].qty=this.value" style="flex:1"><button class="chip" style="flex:0" onclick="delLine(${i})">✕</button></div>
+  ${rows.length?`<small>${rows[0][1]}</small><br>${rows.map(r=>`<button class="chip${l.old==r[2]?' on':''}" onclick="setLineOld(${i},'${r[2]}')">${r[2]} · ${rem(r)} left</button>`).join('')}`:(l.item?'<small style="color:var(--bad)">Not in the stock list</small>':'')}</div>`;
+}
+function saveAll(){
   if(!curBin){msg('Set the new bin first.',false);return}
-  if(!r){msg('Pick an item code from the stock list and its old bin.',false);return}
-  if(!(q>0)){msg('Enter a quantity.',false);return}
-  if(q>rem(r)&&!confirm('More than the '+rem(r)+' left in old bin '+D.old+'. Save anyway?'))return;
-  const k=D.item+'|'+D.old;MYL[k]=(MYL[k]||0)+q;
-  RECENT.unshift(`${D.item} × ${q}  →  ${curBin}  (from ${D.old})`);RECENT=RECENT.slice(0,5);
-  queue({t:'move',id:uid(),item:D.item,qty:q,oldBin:D.old,newBin:curBin});
-  D={item:'',qty:'',old:''};msg('Saved.');
+  const bad=[],over=[];
+  DL.forEach(l=>{const r=STOCK.find(x=>x[0]==l.item&&x[2]==l.old),q=parseFloat(l.qty);
+    if(!r||!(q>0))bad.push(l.item||'(blank)');else if(q>rem(r))over.push(`${l.item} (${q} vs ${rem(r)} left in ${l.old})`)});
+  if(bad.length){msg('Check these lines (item must be in the stock list, with an old bin and a quantity): '+bad.join(', '),false);return}
+  if(over.length&&!confirm('More than the quantity left for: '+over.join(', ')+'. Save anyway?'))return;
+  DL.forEach(l=>{const q=parseFloat(l.qty),k=l.item+'|'+l.old;MYL[k]=(MYL[k]||0)+q;
+    RECENT.unshift(`${l.item} × ${q}  →  ${curBin}  (from ${l.old})`);
+    queue({t:'move',id:uid(),item:l.item,qty:q,oldBin:l.old,newBin:curBin})});
+  RECENT=RECENT.slice(0,6);const n=DL.length;DL=[];msg(`Saved ${n} line${n>1?'s':''} to ${curBin}.`);
 }
 
 /* ---------- View, search, fix ---------- */
@@ -207,18 +268,14 @@ function render(){
   save();
   let h=note?`<div class="msg ${note.ok?'ok':'bad'}">${note.t}</div>`:'';
   if(mode==1){
-    const rows=STOCK.filter(r=>r[0]==D.item),desc=rows.length?rows[0][1]:'';
     h+=`<div class="card"><small>New bin (where you are putting stock now)</small><div class="big-id">${curBin||'—'}</div>
       <button class="big y" onclick="readBin()">Read bin label</button>
       <div class="row"><input id="nb" placeholder="or type the bin" autocapitalize="characters"><button class="big" style="max-width:90px;margin:4px 0" onclick="typeBin()">Set</button></div></div>
-    <div class="card"><b>Pallet / carton</b><br><small>Item code</small>
-      <input id="ic" value="${D.item}" onchange="setItem(this.value)" autocapitalize="characters">
-      ${desc?`<small>${desc}</small>`:''}
-      <button class="big y" onclick="readItem()">Read item code</button>
-      <small>Quantity</small><input id="iq" type="number" inputmode="decimal" value="${D.qty}" oninput="D.qty=this.value">
-      <button class="big" onclick="readQty()">Read quantity</button>
-      ${rows.length?`<br><small>Old bin it came from</small><br>${rows.map(r=>`<button class="chip${D.old==r[2]?' on':''}" onclick="D.old='${r[2]}';render()">${r[2]} · ${rem(r)} left</button>`).join('')}`:''}
-      <button class="big g" onclick="saveMove()">Save</button></div>
+    <div class="card"><b>Pallet / carton label</b><br><small>On a mixed pallet, every line on the label is added.</small>
+      <button class="big y" onclick="readLabel()">Read label</button>
+      <button class="big" onclick="addLine()">Add a line by hand</button></div>
+    ${DL.map(lineHtml).join('')}
+    ${DL.length?`<button class="big g" style="margin-bottom:12px" onclick="saveAll()">Save ${DL.length} line${DL.length>1?'s':''} to ${curBin||'…'}</button>`:''}
     ${RECENT.length?`<div class="card"><small>Saved on this phone</small>${RECENT.map(x=>`<div class="line">${x}</div>`).join('')}</div>`:''}`;
   }else if(mode==4){h+=viewHtml()}
   else{
