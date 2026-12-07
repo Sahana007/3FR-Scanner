@@ -54,7 +54,7 @@ small{color:#566}
 const $=s=>document.querySelector(s);
 const S=JSON.parse(localStorage.getItem('cfg')||'{}');
 let Q=JSON.parse(localStorage.getItem('q')||'[]');
-let STOCK=JSON.parse(localStorage.getItem('stock')||'[]');   // [code,desc,oldBin,expected,moved]
+let STOCK=normStock(JSON.parse(localStorage.getItem('stock')||'[]'));   // [code,desc,oldBin,expected,moved]
 let MYL=JSON.parse(localStorage.getItem('myl')||'{}');        // moved here, not yet synced
 let mode=1, note=null, curBin=localStorage.getItem('curBin')||'', D={item:'',qty:'',old:''}, RECENT=[];
 let VD=null, vsub='search', vq='', vmis=true, LASTERR='';
@@ -62,6 +62,7 @@ let VD=null, vsub='search', vq='', vmis=true, LASTERR='';
 const uid=()=>'M'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const U=x=>String(x).toUpperCase();
 function normBin(v){v=v.trim().toUpperCase();return v.startsWith('BR')?v:v.replace(/^[A-Z]+(?=\d)/,'')}
+function normStock(a){return (Array.isArray(a)?a:[]).map(r=>[String(r[0]).trim().toUpperCase(),String(r[1]),String(r[2]).trim(),+r[3],+r[4]])}
 function save(){localStorage.setItem('q',JSON.stringify(Q));localStorage.setItem('myl',JSON.stringify(MYL));
   localStorage.setItem('curBin',curBin);$('#pend').textContent=Q.length+' waiting'}
 function msg(t,ok=true){note={t,ok};render()}
@@ -132,7 +133,7 @@ const goodBin=b=>b.startsWith('BR')||(parseInt(b,10)>=4000&&parseInt(b,10)<=5299
 const binCands=t=>[...new Set(toks(t).filter(x=>/\d/.test(x)&&x.length>=3&&x.length<=10))].sort((a,b)=>goodBin(b)-goodBin(a)).slice(0,6);
 /* ---------- label parsing ---------- */
 const CODE=/^[A-Z]{1,4}\d{2,6}[A-Z]{0,4}$/;
-const cf=s=>s.replace(/O/g,'0').replace(/[IL]/g,'1').replace(/S/g,'5');
+const cf=s=>String(s).replace(/O/g,'0').replace(/[IL]/g,'1').replace(/S/g,'5');
 function resolveCode(x,known,loose){
   if(!x||x.length<3)return null;
   if(known.includes(x))return x;
@@ -200,7 +201,7 @@ async function loadStock(){
     const r=await fetch(S.url+'?a=stock');const t=await r.text();let j;
     try{j=JSON.parse(t)}catch(e){throw new Error('Reply was not data (check "Anyone" access / redeploy). Got: '+t.slice(0,60))}
     if(!Array.isArray(j))throw new Error('Old script version still deployed. Reply: '+t.slice(0,60));
-    STOCK=j;LASTERR=STOCK.length?'':'Expected tab is empty (run buildFromCsv).';
+    STOCK=normStock(j);LASTERR=STOCK.length?'':'Expected tab is empty (run buildFromCsv).';
     if(!Q.length)MYL={};localStorage.setItem('stock',JSON.stringify(STOCK));save();
   }catch(e){LASTERR=e.message}
 }
