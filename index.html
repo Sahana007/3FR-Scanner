@@ -80,9 +80,21 @@ function readText(kind,prompt){
   });
 }
 async function worker(){
-  if(!W){W=await Tesseract.createWorker('eng');
-    await W.setParameters({tessedit_pageseg_mode:'6'})}
+  if(W)return W;
+  if(typeof Tesseract==='undefined')throw new Error('the reading library did not load (offline, or blocked by an ad blocker or the network).');
+  const logger=m=>{const o=$('#ost');if(o&&OV&&m.status)o.textContent='Loading reader: '+m.status+(m.progress?' '+Math.round(m.progress*100)+'%':'')};
+  let err=null;
+  for(const lp of ['https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int',null]){
+    try{W=await Tesseract.createWorker('eng',1,lp?{langPath:lp,logger}:{logger});break}
+    catch(e){err=e;W=null}
+  }
+  if(!W)throw new Error('the reader files could not be downloaded ('+((err&&err.message)||err)+'). Try other Wi-Fi or mobile data.');
+  await W.setParameters({tessedit_pageseg_mode:'6'});
   return W;
+}
+async function testReader(){
+  msg('Loading the text reader…');
+  try{await worker();msg('Text reader is ready.')}catch(e){msg('Reader problem: '+e.message,false)}
 }
 async function ocr(){
   const v=$('#vid');if(!v.videoWidth)return;
@@ -103,7 +115,7 @@ async function ocr(){
       if(!lab||parseLabel(text).length)break;
     }
     showCands(text);
-  }catch(e){$('#ost').textContent='Reader could not load. Check the connection, or type it.'}
+  }catch(e){$('#ost').textContent='Reader problem: '+((e&&e.message)||e)+' You can still type it.'}
 }
 const toks=t=>U(t).split(/[\s,;:|]+/).map(x=>x.replace(/[^A-Z0-9\-\/.]/g,'')).filter(x=>x.length>1);
 function lev(a,b){const m=[];for(let i=0;i<=a.length;i++)m[i]=[i];for(let j=1;j<=b.length;j++)m[0][j]=j;
@@ -282,6 +294,7 @@ function render(){
     h+=`<div class="card"><b>Setup</b><br><small>Apps Script web app URL</small><input id="su" value="${S.url||''}" placeholder="https://script.google.com/macros/s/.../exec">
     <small>Your name</small><input id="sn" value="${S.user||''}">
     <button class="big g" onclick="saveCfg()">Save and load items</button>
+    <button class="big" onclick="testReader()">Test text reader</button>
     <small>Stock lines loaded: ${STOCK.length}</small>${LASTERR?`<div class="msg bad">${LASTERR}</div>`:''}</div>`;
   }
   $('#app').innerHTML=h;
